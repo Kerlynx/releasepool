@@ -21,9 +21,33 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/*
+ * Debug instrumentation is confined to three places so the core below stays
+ * plain release code:
+ *   1. the RP_DBG_* hooks (no-ops unless RELEASEPOOL_DEBUG is defined),
+ *   2. the RP_DBG_FIELDS added to struct MemoryNode,
+ *   3. the implementation section at the bottom of this file.
+ * No core function mentions the debug build directly.
+ */
 #ifdef RELEASEPOOL_DEBUG
 #include <stdio.h>
 #include <string.h>
+
+#define RP_DBG_EXTRA         16
+#define RP_DBG_FIELDS        uint32_t magic; size_t size; char *user;
+#define RP_DBG_SETUP(p)      rp_dbg_sentinel (p)
+#define RP_DBG_INIT(n, s, u) rp_dbg_init ((n), (s), (u))
+#define RP_DBG_FREE(n)       rp_dbg_free (n)
+
+static void rp_dbg_sentinel (struct MemoryNode *pool);
+static void rp_dbg_init     (struct MemoryNode *node, size_t size, char *user);
+static void rp_dbg_free     (struct MemoryNode *node);
+#else
+#define RP_DBG_EXTRA         0
+#define RP_DBG_FIELDS
+#define RP_DBG_SETUP(p)      ((void) (p))
+#define RP_DBG_INIT(n, s, u) ((void) (n), (void) (s), (void) (u))
+#define RP_DBG_FREE(n)       free (n)
 #endif
 
 /*
@@ -35,54 +59,9 @@
 struct MemoryNode
 {
   struct MemoryNode * nxt;
-#ifdef RELEASEPOOL_DEBUG
-  uint32_t magic;
-  size_t size;   /* requested size; 0 for the sentinel */
-  char * user;   /* pointer handed back to the caller */
-#endif
+  RP_DBG_FIELDS
   char memory[];
 };
-
-#ifdef RELEASEPOOL_DEBUG
-#define RELEASEPOOL_MAGIC 0x524C5030u /* "RLP0" */
-#define RELEASEPOOL_CANARY_BYTES 16
-#define RELEASEPOOL_CANARY_FILL 0xCD
-
-static void
-debug_fail(const char *msg)
-{
-  fprintf(stderr, "releasepool: %s\n", msg);
-  abort();
-}
-
-static void
-canary_fill(char *p)
-{
-  memset(p, RELEASEPOOL_CANARY_FILL, RELEASEPOOL_CANARY_BYTES);
-}
-
-static void
-canary_check(const char *p)
-{
-  size_t i;
-  for (i = 0; i < RELEASEPOOL_CANARY_BYTES; i++)
-    if ((unsigned char)p[i] != RELEASEPOOL_CANARY_FILL)
-      debug_fail("buffer overrun detected (canary corrupted)");
-}
-
-/* validate a node, then free it; data nodes bump the drain counter */
-static void
-check_and_free(struct MemoryNode *node, size_t *count)
-{
-  if (node->magic != RELEASEPOOL_MAGIC)
-    debug_fail("pool corruption (bad node magic)");
-  if (node->size != 0) {
-    canary_check(node->user + node->size);
-    (*count)++;
-  }
-  free(node);
-}
-#endif
 
 ReleasePool
 new_release_pool(void)
@@ -91,11 +70,7 @@ new_release_pool(void)
   if (pool == NULL)
     return NULL;
   pool->nxt = NULL;
-#ifdef RELEASEPOOL_DEBUG
-  pool->magic = RELEASEPOOL_MAGIC;
-  pool->size = 0;
-  pool->user = NULL;
-#endif
+  RP_DBG_SETUP(pool);
   return pool;
 }
 
@@ -107,14 +82,9 @@ palloc(ReleasePool pool, size_t size)
 
   if (pool == NULL)
     return NULL;
-  if (size > (size_t)-1 - sizeof(struct MemoryNode))
+  if (size > (size_t)-1 - sizeof(struct MemoryNode) - RP_DBG_EXTRA)
     return NULL;
-  total = sizeof(struct MemoryNode) + size;
-#ifdef RELEASEPOOL_DEBUG
-  if (total > (size_t)-1 - RELEASEPOOL_CANARY_BYTES)
-    return NULL;
-  total += RELEASEPOOL_CANARY_BYTES;
-#endif
+  total = sizeof(struct MemoryNode) + RP_DBG_EXTRA + size;
 
   node = (struct MemoryNode *)malloc(total);
   if (node == NULL)
@@ -122,12 +92,7 @@ palloc(ReleasePool pool, size_t size)
 
   node->nxt = pool->nxt;
   pool->nxt = node;
-#ifdef RELEASEPOOL_DEBUG
-  node->magic = RELEASEPOOL_MAGIC;
-  node->size = size;
-  node->user = node->memory;
-  canary_fill(node->memory + size);
-#endif
+  RP_DBG_INIT(node, size, node->memory);
   return (void *)node->memory;
 }
 
@@ -144,15 +109,10 @@ aligned_palloc(ReleasePool pool, size_t size, size_t alignment)
   if (alignment == 0 || (alignment & (alignment - 1)) != 0)
     return NULL;
 
-  extra = sizeof(struct MemoryNode) + (alignment - 1);
+  extra = sizeof(struct MemoryNode) + RP_DBG_EXTRA + (alignment - 1);
   if (size > (size_t)-1 - extra)
     return NULL;
   total = extra + size;
-#ifdef RELEASEPOOL_DEBUG
-  if (total > (size_t)-1 - RELEASEPOOL_CANARY_BYTES)
-    return NULL;
-  total += RELEASEPOOL_CANARY_BYTES;
-#endif
 
   node = (struct MemoryNode *)malloc(total);
   if (node == NULL)
@@ -163,63 +123,82 @@ aligned_palloc(ReleasePool pool, size_t size, size_t alignment)
 
   mask = (uintptr_t)alignment - 1;
   user = (char *)(((uintptr_t)node->memory + mask) & ~mask);
-
-#ifdef RELEASEPOOL_DEBUG
-  node->magic = RELEASEPOOL_MAGIC;
-  node->size = size;
-  node->user = user;
-  canary_fill(user + size);
-#endif
+  RP_DBG_INIT(node, size, user);
   return (void *)user;
 }
 
 void
 reset_release_pool(ReleasePool pool)
 {
-#ifdef RELEASEPOOL_DEBUG
-  size_t count = 0;
-#endif
   if (pool == NULL)
     return;
-
   while (pool->nxt != NULL) {
     struct MemoryNode *tmp = pool->nxt;
     pool->nxt = tmp->nxt;
-#ifdef RELEASEPOOL_DEBUG
-    check_and_free(tmp, &count);
-#else
-    free(tmp);
-#endif
+    RP_DBG_FREE(tmp);
   }
-
-#ifdef RELEASEPOOL_DEBUG
-  fprintf(stderr, "releasepool: reset freed %zu allocation(s)\n", count);
-#endif
 }
 
 void
 delete_release_pool(ReleasePool pool)
 {
-#ifdef RELEASEPOOL_DEBUG
-  size_t count = 0;
-#endif
   if (pool == NULL)
     return;
-
   while (pool->nxt != NULL) {
     struct MemoryNode *tmp = pool;
     pool = pool->nxt;
+    RP_DBG_FREE(tmp);
+  }
+  RP_DBG_FREE(pool);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Debug implementation - only compiled with -DRELEASEPOOL_DEBUG.           */
+/* Nothing above depends on this; nothing here leaks into release builds.   */
+/* ------------------------------------------------------------------------ */
 #ifdef RELEASEPOOL_DEBUG
-    check_and_free(tmp, &count);
-#else
-    free(tmp);
-#endif
+#define RP_MAGIC         0x524C5030u  /* "RLP0" */
+#define RP_CANARY_BYTES  16
+#define RP_CANARY_FILL   0xCD
+
+static void
+rp_dbg_fail(const char *msg)
+{
+  fprintf(stderr, "releasepool: %s\n", msg);
+  abort();
+}
+
+static void
+rp_dbg_sentinel(struct MemoryNode *pool)
+{
+  pool->magic = RP_MAGIC;
+  pool->size = 0;
+  pool->user = NULL;
+}
+
+static void
+rp_dbg_init(struct MemoryNode *node, size_t size, char *user)
+{
+  memset(user + size, RP_CANARY_FILL, RP_CANARY_BYTES);
+  node->magic = RP_MAGIC;
+  node->size = size;
+  node->user = user;
+}
+
+static void
+rp_dbg_free(struct MemoryNode *node)
+{
+  size_t i;
+
+  if (node->magic != RP_MAGIC)
+    rp_dbg_fail("pool corruption (bad node magic)");
+
+  if (node->size != 0) {
+    for (i = 0; i < RP_CANARY_BYTES; i++)
+      if ((unsigned char)node->user[node->size + i] != RP_CANARY_FILL)
+        rp_dbg_fail("buffer overrun detected (canary corrupted)");
   }
 
-#ifdef RELEASEPOOL_DEBUG
-  check_and_free(pool, &count);
-  fprintf(stderr, "releasepool: drained %zu allocation(s)\n", count);
-#else
-  free(pool);
-#endif
+  free(node);
 }
+#endif

@@ -56,8 +56,8 @@
  *   - palloc(pool, 0) returns a valid, unique, non-dereferenceable pointer.
  *
  * Debug builds:
- *   - Compile with -DRELEASEPOOL_DEBUG to enable magic/canary checking and a
- *     drain summary; the pool aborts on corruption or buffer overrun.
+ *   - Compile with -DRELEASEPOOL_DEBUG to enable magic/canary checking; the
+ *     pool aborts on corruption or buffer overrun.
  */
 
 #define POOL_BEGIN { ReleasePool RELEASE_POOL = new_release_pool();
