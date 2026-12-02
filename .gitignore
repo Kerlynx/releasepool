@@ -10,6 +10,6 @@ cmake-build-*/
 *.dylib
 *.exe
 
-# Example binary
-releasepool_example
-example
+# Test binary
+releasepool_test
+test

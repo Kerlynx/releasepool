@@ -50,10 +50,10 @@ delete_release_pool(pool);
 
 ```sh
 # release build
-cc -std=c11 -O2 releasepool.c example.c -o example
+cc -std=c11 -O2 releasepool.c test.c -o test
 
 # debug build (canaries + magic + drain summary)
-cc -std=c11 -O0 -g -DRELEASEPOOL_DEBUG releasepool.c example.c -o example-debug
+cc -std=c11 -O0 -g -DRELEASEPOOL_DEBUG releasepool.c test.c -o test-debug
 ```
 
 ## Contract

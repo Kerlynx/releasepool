@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Example / smoke test for releasepool.
+ * Smoke test for releasepool.
  *
  * Copyright 2026 Kerlynx Lessig
  *
@@ -17,8 +17,8 @@
  * limitations under the License.
  *
  * Build & run:
- *   cc -std=c11 -Wall -Wextra -Wpedantic releasepool.c example.c -o example
- *   ./example
+ *   cc -std=c11 -Wall -Wextra -Wpedantic releasepool.c test.c -o test
+ *   ./test
  *
  * Expected output: a line of "ok" per check, then "ALL TESTS PASSED".
  */

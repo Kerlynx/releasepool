@@ -27,11 +27,11 @@ if(RELEASEPOOL_DEBUG)
   target_compile_definitions(releasepool PRIVATE RELEASEPOOL_DEBUG)
 endif()
 
-# Example / smoke test.
-option(RELEASEPOOL_BUILD_EXAMPLES "Build the example program" ON)
-if(RELEASEPOOL_BUILD_EXAMPLES)
-  add_executable(releasepool_example example.c)
-  target_link_libraries(releasepool_example PRIVATE releasepool)
+# Smoke test.
+option(RELEASEPOOL_BUILD_TESTS "Build the test program" ON)
+if(RELEASEPOOL_BUILD_TESTS)
+  add_executable(releasepool_test test.c)
+  target_link_libraries(releasepool_test PRIVATE releasepool)
 endif()
 
 # Install rules + CMake package export.
