@@ -51,8 +51,10 @@
  *   - All memory is owned by the pool.  It is freed by delete_release_pool(),
  *     reset_release_pool(), POOL_END or POOL_ABORT and must not be freed or
  *     used afterwards.
- *   - POOL_ABORT drains and invalidates (for early exit); POOL_RESET and
- *     reset_release_pool() drain but keep the pool usable.
+ *   - POOL_ABORT destroys the pool (it is not usable afterwards); call it
+ *     before returning / goto / break out of a POOL_BEGIN block, which would
+ *     otherwise skip POOL_END.  POOL_RESET and reset_release_pool() drain but
+ *     keep the pool usable.
  *   - palloc(pool, 0) returns a valid, unique, non-dereferenceable pointer.
  *
  * Debugging:
