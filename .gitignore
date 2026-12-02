@@ -1,0 +1,15 @@
+# Build directories
+/build/
+cmake-build-*/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+
+# Example binary
+releasepool_example
+example

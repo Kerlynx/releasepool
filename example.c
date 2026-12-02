@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Example / smoke test for releasepool.
+ *
+ * Copyright 2026 Kerlynx Lessig
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Build & run:
+ *   cc -std=c11 -Wall -Wextra -Wpedantic releasepool.c example.c -o example
+ *   ./example
+ *
+ * Expected output: a line of "ok" per check, then "ALL TESTS PASSED".
+ */
+#include "releasepool.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static int failures = 0;
+
+#define CHECK(cond, msg) do { \
+  if (!(cond)) { \
+    fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); \
+    failures++; \
+  } else { \
+    printf("  ok: %s\n", msg); \
+  } \
+} while (0)
+
+static int
+is_aligned(const void *p, size_t alignment)
+{
+  return ((uintptr_t)p % alignment) == 0;
+}
+
+/* scratch work in a scope; early exit drains via POOL_ABORT */
+static int
+process(int fail)
+{
+  POOL_BEGIN
+    char *buf = PALLOC(256);
+    for (int i = 0; i < 256; i++)
+      buf[i] = (char)i;
+
+    if (fail) {
+      POOL_ABORT;       /* drain, then leave scope; POOL_END never runs */
+      return -1;
+    }
+    /* normal path: POOL_END frees buf here */
+  POOL_END
+  return 0;
+}
+
+/* direct (non-macro) usage */
+static void
+direct_usage(void)
+{
+  ReleasePool pool = new_release_pool();
+  void *a = palloc(pool, 100);
+  void *b = aligned_palloc(pool, 100, 64);
+
+  CHECK(a != NULL, "direct palloc succeeds");
+  CHECK(b != NULL && is_aligned(b, 64), "direct aligned_palloc is 64-byte aligned");
+  CHECK(aligned_palloc(pool, 10, 3) == NULL, "non-power-of-two alignment rejected");
+
+  delete_release_pool(pool);
+}
+
+int
+main(void)
+{
+  /* macro scoped pool */
+  POOL_BEGIN
+    char *s = PALLOC(128);
+    long double *d = PALIGNED(sizeof *d, _Alignof(long double));
+
+    CHECK(s != NULL, "PALLOC succeeds");
+    CHECK(d != NULL, "PALIGNED succeeds");
+    CHECK(is_aligned(d, _Alignof(long double)), "PALIGNED is long-double aligned");
+  POOL_END
+
+  /* normal completion and early abort both clean up */
+  CHECK(process(0) == 0, "process() normal path");
+  CHECK(process(1) == -1, "process() early abort");
+
+  /* defensive tolerance */
+  CHECK(palloc(NULL, 10) == NULL, "palloc(NULL) returns NULL");
+  CHECK(aligned_palloc(NULL, 10, 16) == NULL, "aligned_palloc(NULL) returns NULL");
+
+  direct_usage();
+
+  if (failures == 0) {
+    printf("ALL TESTS PASSED\n");
+    return 0;
+  }
+  printf("%d FAILURE(S)\n", failures);
+  return 1;
+}
