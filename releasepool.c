@@ -46,16 +46,13 @@ new_release_pool(void)
 void *
 palloc(ReleasePool pool, size_t size)
 {
-  size_t total;
-  struct MemoryNode *node;
-
   if (pool == NULL)
     return NULL;
   if (size > (size_t)-1 - sizeof(struct MemoryNode))
     return NULL;
-  total = sizeof(struct MemoryNode) + size;
 
-  node = (struct MemoryNode *)malloc(total);
+  struct MemoryNode *
+  node = (struct MemoryNode *)malloc(sizeof(struct MemoryNode) + size);
   if (node == NULL)
     return NULL;
 
