@@ -39,8 +39,10 @@ void handle_request(int fail)
 }
 ```
 
-`POOL_ABORT` destroys the pool — after it the pool is not usable; just leave
-the scope. To reuse a pool instead of destroying it, use `POOL_RESET`.
+If you leave the `POOL_BEGIN` block early (`return`, `goto`, `break`), you
+**must** call `POOL_ABORT` first — otherwise the pool leaks. It destroys the
+pool (after it the pool is not usable; just leave the scope). To reuse a pool
+instead of destroying it, use `POOL_RESET`.
 
 The macros are sugar over a small handle API (`new_release_pool`, `palloc`,
 `aligned_palloc`, `reset_release_pool`, `delete_release_pool`) for when a pool

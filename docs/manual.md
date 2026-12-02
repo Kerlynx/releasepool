@@ -80,9 +80,9 @@ void handle_request(int fail)
 
 - `POOL_BEGIN` opens the pool; `POOL_END` frees and destroys it.
 - `PALLOC(n)` allocates `n` bytes; `PALIGNED(n, a)` allocates `a`-aligned bytes.
-- On an early exit (`return`, `goto`, `break` out of the block) call
-  **`POOL_ABORT`** first — C has no scope-exit hook, so nothing frees the pool
-  otherwise.
+- **Always call `POOL_ABORT` before leaving the block early** (`return`,
+  `goto`, `break`, or `continue`) — otherwise the pool leaks. C has no
+  scope-exit hook, so nothing else frees it.
 - To reuse a pool without leaving the scope, call **`POOL_RESET`**:
 
 ```c
@@ -96,6 +96,10 @@ POOL_END
 ```
 
 ### Why `POOL_ABORT`?
+
+> **Rule: if you leave a `POOL_BEGIN` block early — by `return`, `goto`,
+> `break`, or `continue` — you must call `POOL_ABORT` first. Otherwise the pool
+> and everything it allocated leak.**
 
 It helps to see what the macros actually expand to. `POOL_BEGIN` / `POOL_END`
 are just a block with a `free` at the end:
@@ -272,6 +276,9 @@ Free every allocation in `pool` and the pool itself. A `NULL` pool is a no-op.
 - **Ownership.** Memory belongs to the pool. It is freed by
   `delete_release_pool`, `reset_release_pool`, `POOL_END`, `POOL_ABORT`, or
   `POOL_RESET`. Never `free` it yourself and never use it afterwards.
+- **Early exit needs `POOL_ABORT`.** Leaving a `POOL_BEGIN` block via `return`,
+  `goto`, `break`, or `continue` skips `POOL_END`; call `POOL_ABORT` first or
+  the pool (and its allocations) leak.
 - **Zero size.** `palloc(pool, 0)` returns a valid, unique,
   non-dereferenceable pointer.
 
