@@ -20,13 +20,26 @@
 #include <stddef.h>
 
 /*
- * Usage:
+ * Two ways to use it:
  *
- *   POOL_BEGIN
- *     char *buf = PALLOC(128);
- *     long double *d = PALIGNED(sizeof *d, _Alignof(long double));
- *     if (fail) { POOL_ABORT; return NULL; }
- *   POOL_END
+ *   Scoped, @autoreleasepool-like macros:
+ *
+ *     POOL_BEGIN
+ *       char *buf = PALLOC(128);
+ *       long double *d = PALIGNED(sizeof *d, _Alignof(long double));
+ *       if (fail) { POOL_ABORT; return NULL; }   // drain + invalidate
+ *       POOL_RESET;                              // drain + keep using
+ *     POOL_END
+ *
+ *   Manual, region-style control:
+ *
+ *     ReleasePool pool = new_release_pool();
+ *     while (...) {
+ *       reset_release_pool(pool);
+ *       void *p = palloc(pool, 64);
+ *       ...
+ *     }
+ *     delete_release_pool(pool);
  *
  * Contract:
  *   - Single-threaded.  Use one pool per thread; never share a pool across
@@ -36,7 +49,10 @@
  *     Use aligned_palloc()/PALIGNED for over-aligned types (long double,
  *     SIMD vectors).  `alignment` must be a non-zero power of two.
  *   - All memory is owned by the pool.  It is freed by delete_release_pool(),
- *     POOL_END or POOL_ABORT and must not be freed or used afterwards.
+ *     reset_release_pool(), POOL_END or POOL_ABORT and must not be freed or
+ *     used afterwards.
+ *   - POOL_ABORT drains and invalidates (for early exit); POOL_RESET and
+ *     reset_release_pool() drain but keep the pool usable.
  *   - palloc(pool, 0) returns a valid, unique, non-dereferenceable pointer.
  *
  * Debug builds:
@@ -47,6 +63,7 @@
 #define POOL_BEGIN { ReleasePool RELEASE_POOL = new_release_pool();
 #define POOL_END delete_release_pool(RELEASE_POOL);}
 #define POOL_ABORT do { delete_release_pool(RELEASE_POOL); RELEASE_POOL = NULL; } while (0)
+#define POOL_RESET reset_release_pool(RELEASE_POOL)
 #define PALLOC(SIZE) palloc(RELEASE_POOL, SIZE)
 #define PALIGNED(SIZE, ALIGN) aligned_palloc(RELEASE_POOL, SIZE, ALIGN)
 
@@ -64,6 +81,9 @@ palloc(ReleasePool pool, size_t size);
 
 void *
 aligned_palloc(ReleasePool pool, size_t size, size_t alignment);
+
+void
+reset_release_pool(ReleasePool pool);
 
 void
 delete_release_pool(ReleasePool pool);

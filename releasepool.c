@@ -174,6 +174,30 @@ aligned_palloc(ReleasePool pool, size_t size, size_t alignment)
 }
 
 void
+reset_release_pool(ReleasePool pool)
+{
+#ifdef RELEASEPOOL_DEBUG
+  size_t count = 0;
+#endif
+  if (pool == NULL)
+    return;
+
+  while (pool->nxt != NULL) {
+    struct MemoryNode *tmp = pool->nxt;
+    pool->nxt = tmp->nxt;
+#ifdef RELEASEPOOL_DEBUG
+    check_and_free(tmp, &count);
+#else
+    free(tmp);
+#endif
+  }
+
+#ifdef RELEASEPOOL_DEBUG
+  fprintf(stderr, "releasepool: reset freed %zu allocation(s)\n", count);
+#endif
+}
+
+void
 delete_release_pool(ReleasePool pool)
 {
 #ifdef RELEASEPOOL_DEBUG

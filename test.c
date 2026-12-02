@@ -61,7 +61,7 @@ process(int fail)
   return 0;
 }
 
-/* direct (non-macro) usage */
+/* direct (non-macro) usage, including drain-and-reuse via reset_release_pool */
 static void
 direct_usage(void)
 {
@@ -72,6 +72,10 @@ direct_usage(void)
   CHECK(a != NULL, "direct palloc succeeds");
   CHECK(b != NULL && is_aligned(b, 64), "direct aligned_palloc is 64-byte aligned");
   CHECK(aligned_palloc(pool, 10, 3) == NULL, "non-power-of-two alignment rejected");
+
+  reset_release_pool(pool);                                  /* drain, keep pool */
+  CHECK(palloc(pool, 50) != NULL, "palloc after reset succeeds");
+  reset_release_pool(pool);                                  /* empty reset is a no-op */
 
   delete_release_pool(pool);
 }
@@ -87,6 +91,9 @@ main(void)
     CHECK(s != NULL, "PALLOC succeeds");
     CHECK(d != NULL, "PALIGNED succeeds");
     CHECK(is_aligned(d, _Alignof(long double)), "PALIGNED is long-double aligned");
+
+    POOL_RESET;                                      /* drain, keep using */
+    CHECK(PALLOC(32) != NULL, "PALLOC after POOL_RESET succeeds");
   POOL_END
 
   /* normal completion and early abort both clean up */
