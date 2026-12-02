@@ -20,13 +20,6 @@ set_target_properties(releasepool PROPERTIES
   C_STANDARD_REQUIRED ON
   C_EXTENSIONS OFF)
 
-# Debug build: enable canary + magic checks (compiled into releasepool.c only;
-# it does not affect the public API or ABI).
-option(RELEASEPOOL_DEBUG "Enable pool debug checks" OFF)
-if(RELEASEPOOL_DEBUG)
-  target_compile_definitions(releasepool PRIVATE RELEASEPOOL_DEBUG)
-endif()
-
 # Smoke test.
 option(RELEASEPOOL_BUILD_TESTS "Build the test program" ON)
 if(RELEASEPOOL_BUILD_TESTS)

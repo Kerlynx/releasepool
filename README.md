@@ -17,8 +17,6 @@ minimal: one header, one source file, one job.
 - Opt-in alignment (`PALIGNED` / `aligned_palloc`) for over-aligned types.
 - Overflow-safe size checks and `NULL`-on-OOM throughout.
 - `extern "C"` guards for C++.
-- Optional debug build (`-DRELEASEPOOL_DEBUG`): magic word + trailing canary to
-  catch corruption and buffer overruns.
 
 ## Usage
 
@@ -69,11 +67,11 @@ Inside a scoped block, `POOL_RESET` drains but keeps the pool usable, whereas
 ## Building
 
 ```sh
-# release build
+# build
 cc -std=c11 -O2 releasepool.c test.c -o test
 
-# debug build (canaries + magic)
-cc -std=c11 -O0 -g -DRELEASEPOOL_DEBUG releasepool.c test.c -o test-debug
+# for debugging, use a sanitizer instead of homegrown checks
+cc -std=c11 -O1 -g -fsanitize=address,undefined releasepool.c test.c -o test-asan
 ```
 
 ## Contract

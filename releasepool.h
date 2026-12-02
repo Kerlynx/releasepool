@@ -55,9 +55,9 @@
  *     reset_release_pool() drain but keep the pool usable.
  *   - palloc(pool, 0) returns a valid, unique, non-dereferenceable pointer.
  *
- * Debug builds:
- *   - Compile with -DRELEASEPOOL_DEBUG to enable magic/canary checking; the
- *     pool aborts on corruption or buffer overrun.
+ * Debugging:
+ *   - Build with -fsanitize=address (host) to catch overruns, use-after-free
+ *     and leaks around pooled memory.
  */
 
 #define POOL_BEGIN { ReleasePool RELEASE_POOL = new_release_pool();
