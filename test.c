@@ -17,12 +17,13 @@
  * limitations under the License.
  *
  * Build & run:
- *   cc -std=c11 -Wall -Wextra -Wpedantic releasepool.c test.c -o test
+ *   cc -std=c11 -Wall -Wextra -Wpedantic -Iinclude releasepool.c test.c -o test
  *   ./test
  *
  * Expected output: a line of "ok" per check, then "ALL TESTS PASSED".
  */
 #include "releasepool.h"
+#include "autoreleasepool.h"
 #include <stdint.h>
 #include <stdio.h>
 
@@ -67,17 +68,35 @@ direct_usage(void)
 {
   ReleasePool pool = new_release_pool();
   void *a = palloc(pool, 100);
+  unsigned char *z = pcalloc(pool, 32, sizeof *z);
   void *b = aligned_palloc(pool, 100, 64);
+  int zeroed = z != NULL;
+
+  if (z != NULL)
+    for (size_t i = 0; i < 32; i++)
+      zeroed = zeroed && z[i] == 0;
 
   CHECK(a != NULL, "direct palloc succeeds");
+  CHECK(zeroed, "pcalloc zero-initializes memory");
   CHECK(b != NULL && is_aligned(b, 64), "direct aligned_palloc is 64-byte aligned");
   CHECK(aligned_palloc(pool, 10, 3) == NULL, "non-power-of-two alignment rejected");
+  CHECK(pcalloc(pool, (size_t)-1, 2) == NULL, "pcalloc rejects overflow");
 
   reset_release_pool(pool);                                  /* drain, keep pool */
   CHECK(palloc(pool, 50) != NULL, "palloc after reset succeeds");
   reset_release_pool(pool);                                  /* empty reset is a no-op */
 
   delete_release_pool(pool);
+}
+
+/* automatic scope cleanup */
+static void
+auto_usage(void)
+{
+  AUTO_POOL_BEGIN
+    void *p = PALLOC(16);
+    CHECK(p != NULL, "AUTO_POOL PALLOC succeeds");
+  AUTO_POOL_END
 }
 
 int
@@ -102,9 +121,11 @@ main(void)
 
   /* defensive tolerance */
   CHECK(palloc(NULL, 10) == NULL, "palloc(NULL) returns NULL");
+  CHECK(pcalloc(NULL, 10, 1) == NULL, "pcalloc(NULL) returns NULL");
   CHECK(aligned_palloc(NULL, 10, 16) == NULL, "aligned_palloc(NULL) returns NULL");
 
   direct_usage();
+  auto_usage();
 
   if (failures == 0) {
     printf("ALL TESTS PASSED\n");

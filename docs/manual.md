@@ -1,47 +1,41 @@
 # releasepool — Manual
 
-This is the reference manual for `releasepool`. For a quick introduction, see
-the [README](../README.md).
+Reference manual for `releasepool`. For a quick introduction, see the
+[README](../README.md).
 
 ## Contents
 
-1. [Introduction](#1-introduction)
-2. [Concepts](#2-concepts)
-3. [Tutorial: the macro API](#3-tutorial-the-macro-api)
-4. [Tutorial: the handle API](#4-tutorial-the-handle-api)
-5. [API reference](#5-api-reference)
-6. [Semantics and contract](#6-semantics-and-contract)
-7. [Patterns](#7-patterns)
-8. [Pitfalls](#8-pitfalls)
-9. [Design notes](#9-design-notes)
-10. [Debugging](#10-debugging)
-11. [When to use it](#11-when-to-use-it)
-12. [Using it as a library](#12-using-it-as-a-library)
+1. [Introduction](#introduction)
+2. [Concepts](#concepts)
+3. [Macro API](#macro-api)
+4. [Automatic cleanup](#automatic-cleanup)
+5. [Handle API](#handle-api)
+6. [API reference](#api-reference)
+7. [Semantics and contract](#semantics-and-contract)
+8. [Patterns and pitfalls](#patterns-and-pitfalls)
+9. [Design and debugging](#design-and-debugging)
+10. [Using it as a library](#using-it-as-a-library)
 
-## 1. Introduction
+## Introduction
 
-`releasepool` is a small, single-threaded **region allocator** for C. You
+`releasepool` is a lightweight, single-threaded **region allocator** for C. You
 allocate many blocks into a *pool*, then free them **all at once** — either at
 the end of a scope, or when you explicitly drain the pool.
 
 It exists because C has no destructors or `defer`. When a function allocates
 several temporary buffers and has several failure paths, freeing each one on
-each path is error-prone. A region collapses that into one teardown that runs no
-matter how you leave.
+each path is error-prone. A pool collapses that into one teardown per region.
 
-There are two front-ends over the same core:
+The core header is `releasepool.h`. The optional `autoreleasepool.h` adds
+automatic scope-exit cleanup macros for GCC/Clang and MSVC.
 
-- **Macros** (`POOL_BEGIN` … `POOL_END`): scoped, Objective-C
-  `@autoreleasepool`-style.
-- **Handles** (`ReleasePool`): explicit, region-style lifetime control.
-
-## 2. Concepts
+## Concepts
 
 ### Regions and lifetime
 
 A pool owns a set of allocations. Its lifetime is whatever you make it: a
-`{ … }` block (macros) or an explicit `delete_release_pool` (handles). When it
-ends, every block it owns is freed together.
+`{ … }` block (scoped macros) or an explicit `delete_release_pool` (handles).
+When it ends, every block it owns is freed together.
 
 ### Ownership
 
@@ -50,13 +44,14 @@ and once the pool drains, every pointer it handed out is invalid.
 
 ### Nesting
 
-Pools can nest. The macro allocators use the **innermost** pool in scope; each
+Pools can nest. The scoped macros use the **innermost** pool in scope; each
 nested `POOL_BEGIN` opens a new one, and its `POOL_END` frees only that pool's
 memory.
 
-## 3. Tutorial: the macro API
+## Macro API
 
-Open a pool, allocate, and let the closing macro free everything:
+Include `releasepool.h`, open a pool, allocate, and let the closing macro free
+everything:
 
 ```c
 #include "releasepool.h"
@@ -78,12 +73,45 @@ void handle_request(int fail)
 }
 ```
 
-- `POOL_BEGIN` opens the pool; `POOL_END` frees and destroys it.
-- `PALLOC(n)` allocates `n` bytes; `PALIGNED(n, a)` allocates `a`-aligned bytes.
-- **Always call `POOL_ABORT` before leaving the block early** (`return`,
-  `goto`, `break`, or `continue`) — otherwise the pool leaks. C has no
-  scope-exit hook, so nothing else frees it.
-- To reuse a pool without leaving the scope, call **`POOL_RESET`**:
+- `POOL_BEGIN` opens a block and creates a pool variable named `RELEASE_POOL`.
+- `POOL_END` frees and destroys the pool, then closes the block.
+- `PALLOC(n)` allocates `n` bytes; `PALIGNED(n, a)` allocates `a`-aligned
+  bytes.
+- `POOL_ABORT` frees the pool immediately and sets its handle to `NULL`.
+- `POOL_RESET` drains the pool but keeps it usable.
+
+### Early exits
+
+`POOL_BEGIN` / `POOL_END` are just a block with a `delete_release_pool` at the
+end:
+
+```c
+{
+    ReleasePool RELEASE_POOL = new_release_pool();
+    /* ... your code ... */
+    delete_release_pool(RELEASE_POOL);
+}
+```
+
+Standard C has no scope-exit hook, so `return`, `goto`, `break`, or `continue`
+that leaves the block early jumps over that cleanup and leaks the pool. Call
+`POOL_ABORT` before leaving early:
+
+```c
+POOL_BEGIN
+    char *buf = PALLOC(4096);
+    if (buf == NULL || !read_ok(buf)) {
+        POOL_ABORT;
+        return -1;
+    }
+    /* ... */
+POOL_END
+```
+
+`POOL_ABORT` destroys the pool (it is not usable afterwards). Because it sets
+`RELEASE_POOL = NULL`, a later cleanup is a harmless no-op.
+
+### Reuse
 
 ```c
 POOL_BEGIN
@@ -95,124 +123,77 @@ POOL_BEGIN
 POOL_END
 ```
 
-### Why `POOL_ABORT`?
+## Automatic cleanup
 
-> **Rule: if you leave a `POOL_BEGIN` block early — by `return`, `goto`,
-> `break`, or `continue` — you must call `POOL_ABORT` first. Otherwise the pool
-> and everything it allocated leak.**
-
-It helps to see what the macros actually expand to. `POOL_BEGIN` / `POOL_END`
-are just a block with a `free` at the end:
+Include `autoreleasepool.h` to have the pool freed automatically when the block
+exits, including early `return` / `goto` / `break`:
 
 ```c
-{
-    ReleasePool RELEASE_POOL = new_release_pool();
-    /* ... your code ... */
-    delete_release_pool(RELEASE_POOL);   /* POOL_END: runs only if reached */
-}
-```
+#include "autoreleasepool.h"
 
-That `delete_release_pool` is an ordinary statement — the *last* one in the
-block. **Standard C has no scope-exit hook** (no destructors, no `defer`), so it
-runs only if control actually reaches it. A `return`, `goto`, `break`, or
-`continue` that leaves the block early *jumps over* it, and everything allocated
-in the pool — plus the pool itself — leaks:
-
-```c
-/* WRONG: the error path leaks the pool and everything in it */
-int read_config(void)
+void handle_request(int fail)
 {
-    POOL_BEGIN
-        char *buf = PALLOC(4096);
-        if (buf == NULL || !read_ok(buf))
-            return -1;            /* skips POOL_END -> leak */
+    AUTO_POOL_BEGIN
+        char *body = PALLOC(256);
+        if (fail || body == NULL)
+            return;            /* pool is cleaned up automatically */
         /* ... */
-    POOL_END
-    return 0;
+    AUTO_POOL_END
 }
 ```
 
-`POOL_ABORT` **destroys the pool**: it frees everything and sets the handle to
-`NULL`, so the pool is not usable afterwards. It means "abandon this work and
-leave," not "start over" (for that, use `POOL_RESET`). Because the handle
-becomes `NULL`, a later `POOL_END` or `reset` is a harmless no-op — you can't
-double-free if you fall through — but you should simply leave the scope.
+- GCC/Clang use `__attribute__((cleanup(...)))`; MSVC uses
+  `__try` / `__finally`. Other compilers get a `#error`.
+- `PALLOC`, `PALIGNED`, `POOL_RESET`, and `POOL_ABORT` work inside
+  `AUTO_POOL_BEGIN` because the local pool variable has the same name.
+- Do **not** use `POOL_END` inside an `AUTO_POOL_BEGIN` block: both would delete
+  the pool, causing a double free. Use `AUTO_POOL_END`.
+- `POOL_ABORT` is safe: it nulls the handle, so the automatic cleanup sees
+  `NULL` and does nothing.
+- On MSVC, SEH `__finally` has C++ exception-unwinding caveats; prefer the
+  handle API or avoid throwing through an `AUTO_POOL_BEGIN` block.
+
+## Handle API
+
+Handles let you keep several pools with independent lifetimes in one scope, or
+pass a pool to another function:
 
 ```c
-/* RIGHT: drain explicitly, then leave */
-int read_config(void)
-{
-    POOL_BEGIN
-        char *buf = PALLOC(4096);
-        if (buf == NULL || !read_ok(buf)) {
-            POOL_ABORT;           /* free the pool now */
-            return -1;            /* nothing left to leak */
-        }
-        /* ... */
-    POOL_END
-    return 0;
-}
-```
-
-This is the one discipline the macro API asks of you, and it exists precisely
-because C cannot do it for you. Languages with `@autoreleasepool` or destructors
-get this automatically on every exit path; portable C requires the explicit
-call, placed before each early exit.
-
-## 4. Tutorial: the handle API
-
-Handles aren't just "macros with more typing." They give you two things the
-scoped macros **cannot** express:
-
-1. **Several pools in one scope, each with its own lifetime.** Macros open and
-   close a single region; handles let pools with different lifetimes sit side by
-   side.
-2. **Allocate into a pool that lives outside the current scope.** A handle is a
-   plain value, so you can pass it to a callee and have *it* allocate into a
-   pool the caller owns.
-
-Several pools, independent lifetimes:
-
-```c
-ReleasePool request = new_release_pool();   /* lives for the whole request */
-ReleasePool scratch = new_release_pool();   /* lives for one step */
-
-char *name = palloc(request, 64);
-char *tmp  = palloc(scratch, 256);
-
-/* ... */
-
-reset_release_pool(scratch);   /* drop only the step's scratch ... */
-/* ... `name` is still valid ... */
-
-delete_release_pool(scratch);
-delete_release_pool(request);
-```
-
-Allocating into a caller's pool from a callee:
-
-```c
-void build_message(ReleasePool out)      /* allocate into the caller's pool */
+void build_message(ReleasePool out)
 {
     char *text = palloc(out, 128);
     /* ... */
 }
 
-/* caller */
-ReleasePool msg = new_release_pool();
-build_message(msg);                      /* `text` lives until `msg` is drained */
-delete_release_pool(msg);
+void handle(void)
+{
+    ReleasePool request = new_release_pool();
+    ReleasePool scratch = new_release_pool();
+
+    char *name = palloc(request, 64);
+    build_message(request);
+
+    /* ... */
+    reset_release_pool(scratch);   /* drain only scratch */
+    delete_release_pool(scratch);
+    delete_release_pool(request);
+}
 ```
 
-The base lifecycle is still `new_release_pool` → `palloc` / `aligned_palloc` →
-`reset_release_pool` (drain, keep) or `delete_release_pool` (drain, destroy).
+Allocate into another function's pool and let the owner decide when to free it.
 
-## 5. API reference
+## API reference
+
+### Header summary
+
+- `releasepool.h` — types, functions, and `POOL_*` / `PALLOC` / `PALIGNED`
+  macros.
+- `autoreleasepool.h` — `AUTO_POOL_BEGIN` / `AUTO_POOL_END`.
 
 ### Types
 
 `ReleasePool` — an opaque handle to a pool (a pointer to an internal node). You
-only ever hold and pass it; you never dereference it.
+only hold and pass it; never dereference it.
 
 ### Macros
 
@@ -224,16 +205,8 @@ only ever hold and pass it; you never dereference it.
 | `POOL_RESET` | `reset_release_pool(RELEASE_POOL)` |
 | `PALLOC(n)` | `palloc(RELEASE_POOL, n)` |
 | `PALIGNED(n, a)` | `aligned_palloc(RELEASE_POOL, n, a)` |
-
-Notes:
-
-- `POOL_BEGIN` / `POOL_END` must be paired; they form a block.
-- `POOL_ABORT` frees the pool immediately and sets `RELEASE_POOL` to `NULL`, so
-  the pool is not usable afterwards. It is the early-exit cleanup — see
-  [Why `POOL_ABORT`?](#why-pool_abort) for when and why to use it.
-- `POOL_RESET` frees but keeps the pool usable.
-- Because the macros just use a local variable named `RELEASE_POOL`, nesting
-  works by shadowing: the inner `POOL_BEGIN` declares a new `RELEASE_POOL`.
+| `AUTO_POOL_BEGIN` | block with automatic cleanup (`autoreleasepool.h`) |
+| `AUTO_POOL_END` | closes the auto pool block (`autoreleasepool.h`) |
 
 ### Functions
 
@@ -243,16 +216,22 @@ Create an empty pool. Returns `NULL` on allocation failure.
 
 #### `void *palloc(ReleasePool pool, size_t size)`
 
-Allocate `size` bytes owned by `pool`. Returns a `void *`, or `NULL` if `pool`
-is `NULL`, the size overflows, or allocation fails. `size == 0` is allowed and
-returns a valid, unique, non-dereferenceable pointer. The result is aligned to
-`sizeof(void *)`.
+Allocate `size` bytes owned by `pool`. Returns `NULL` if `pool` is `NULL`, the
+size overflows, or allocation fails. `size == 0` returns a valid, unique,
+non-dereferenceable pointer. The result is aligned to `sizeof(void *)`.
+
+#### `void *pcalloc(ReleasePool pool, size_t num, size_t size)`
+
+Allocate `num * size` bytes owned by `pool`, zero-initialized. Checks
+`num * size` for overflow. Returns `NULL` if `pool` is `NULL`, the size
+overflows, or allocation fails. A zero total size returns a valid, unique,
+non-dereferenceable pointer.
 
 #### `void *aligned_palloc(ReleasePool pool, size_t size, size_t alignment)`
 
 Like `palloc`, but the result is aligned to `alignment`, which must be a
 non-zero power of two. Returns `NULL` on bad alignment or failure. Internally
-it over-allocates by up to `alignment - 1` bytes to guarantee the alignment.
+allocates up to `alignment - 1` extra bytes to satisfy the alignment.
 
 #### `void reset_release_pool(ReleasePool pool)`
 
@@ -263,30 +242,28 @@ no-op.
 
 Free every allocation in `pool` and the pool itself. A `NULL` pool is a no-op.
 
-## 6. Semantics and contract
+## Semantics and contract
 
-- **Single-threaded.** A pool is not thread-safe. Use one pool per thread and
-  never share a pool across threads.
-- **Failure is `NULL`.** Every allocation returns `NULL` on failure; check
-  every result. A `NULL` pool is safe to pass: `palloc` / `aligned_palloc`
-  return `NULL`, and `reset` / `delete` do nothing.
-- **Alignment.** `palloc` is aligned to `sizeof(void *)` (8 bytes on 64-bit, 4
-  on 32-bit). That is enough for `int`, pointers, and `double` on 64-bit; for
-  `double` / `long double` / SIMD on 32-bit, or DMA buffers, use `PALIGNED`.
+- **Single-threaded.** Use one pool per thread; never share a pool across
+  threads.
+- **Failure is `NULL`.** Check every allocation result. A `NULL` pool is safe:
+  allocations return `NULL`, and `reset` / `delete` do nothing.
+- **Alignment.** `palloc` / `pcalloc` are aligned to `sizeof(void *)` (typically
+  8 bytes on 64-bit, 4 on 32-bit). Use `aligned_palloc` / `PALIGNED` for
+  over-aligned types such as `long double`, SIMD vectors, or DMA buffers.
+- **Zeroing.** `palloc` and `aligned_palloc` leave memory uninitialized;
+  `pcalloc` zeroes every allocated byte.
 - **Ownership.** Memory belongs to the pool. It is freed by
-  `delete_release_pool`, `reset_release_pool`, `POOL_END`, `POOL_ABORT`, or
-  `POOL_RESET`. Never `free` it yourself and never use it afterwards.
-- **Early exit needs `POOL_ABORT`.** Leaving a `POOL_BEGIN` block via `return`,
-  `goto`, `break`, or `continue` skips `POOL_END`; call `POOL_ABORT` first or
-  the pool (and its allocations) leak.
-- **Zero size.** `palloc(pool, 0)` returns a valid, unique,
-  non-dereferenceable pointer.
+  `delete_release_pool`, `reset_release_pool`, `POOL_END`, `POOL_ABORT`,
+  `POOL_RESET`, or `AUTO_POOL_END`. Never `free` it yourself and never use it
+  afterwards.
+- **Early exit.** With `POOL_BEGIN`, call `POOL_ABORT` before `return`, `goto`,
+  `break`, or `continue`. With `AUTO_POOL_BEGIN`, cleanup is automatic; use
+  `AUTO_POOL_END` to close the block.
 
-## 7. Patterns
+## Patterns and pitfalls
 
-### Early-exit cleanup (the `goto` pattern)
-
-The reason the pool exists — one teardown on every path:
+### Early-exit cleanup with handles
 
 ```c
 int process(void)
@@ -294,10 +271,10 @@ int process(void)
     int rc = -1;
     ReleasePool pool = new_release_pool();
     char *a = palloc(pool, 64);
-    char *b = palloc(pool, 4096);
+    char *b = pcalloc(pool, 16, sizeof *b);
     if (a == NULL || b == NULL)
         goto out;
-    /* ... work, more `goto out` on failure ... */
+    /* ... more `goto out` on failure ... */
     rc = 0;
 out:
     delete_release_pool(pool);   /* frees a and b on every path */
@@ -307,7 +284,7 @@ out:
 
 ### Per-iteration reuse
 
-Create a pool once; drain it each iteration instead of creating/destroying:
+Create a pool once; drain it each iteration:
 
 ```c
 ReleasePool pool = new_release_pool();
@@ -318,127 +295,62 @@ for (int i = 0; i < n; i++) {
 delete_release_pool(pool);
 ```
 
-### Output pools
+### Mixing macros and handles
 
-Pass a handle to a callee so it can allocate into a caller-owned region:
+Using macros for one pool and handles for separate pools is fine. Reaching into
+the macro-owned `RELEASE_POOL` is risky: calling `delete_release_pool` yourself
+and then letting `POOL_END` / `AUTO_POOL_END` run causes a double free.
 
-```c
-static void parse_into(ReleasePool out, const char *text);
-```
+### Pitfalls
 
-### Interfering with a macro-owned pool
-
-The macros are sugar over the handle API: `POOL_BEGIN` declares a plain
-`ReleasePool RELEASE_POOL`, and `PALLOC(x)` is `palloc(RELEASE_POOL, x)`. So a
-handle function will accept `RELEASE_POOL` too — but using it on that is
-**interference**, and it is worth keeping distinct from ordinary *mixing*:
-
-- **Mixing** — using macros for one pool and handles for separate pools, never
-  touching `RELEASE_POOL` — is safe and low-risk.
-- **Interference** — handle code reaching into `RELEASE_POOL` to manipulate the
-  macro-owned pool — is where it gets subtle. The macro owns that pool's
-  lifetime (`POOL_END` / `POOL_ABORT`), so calling
-  `delete_release_pool(RELEASE_POOL)` yourself double-frees; and as the logic
-  grows, a pool whose lifetime is split between a macro block and hand-written
-  calls becomes hard to follow and can hide bugs.
-
-So prefer mixing over interfering: keep the two styles apart. Reaching into
-`RELEASE_POOL` is doable if you know exactly what you are doing, but it is much
-harder to reason about and carries a much higher risk than simply mixing.
+- Leaving `POOL_BEGIN` early without `POOL_ABORT` leaks the pool.
+- Using `POOL_END` inside `AUTO_POOL_BEGIN` double-frees the pool.
+- Using pointers after reset/drain/delete is invalid.
+- Freeing pooled memory with `free()` corrupts the pool.
+- Assuming over-alignment from `palloc` — use `PALIGNED`.
 
 ### C++
 
-The header is `extern "C"`, so the library links from C++. Because `PALLOC`
-returns `void *`, which does not implicitly convert to `T *` in C++, cast
+The header is `extern "C"`, so the library links from C++. Cast `void *` results
 explicitly:
 
 ```cpp
 char *buf = static_cast<char *>(PALLOC(128));
 ```
 
-## 8. Pitfalls
+## Design and debugging
 
-- **Leaving a `POOL_BEGIN` block without `POOL_ABORT`.** A `return`/`goto`/
-  `break` skips `POOL_END`, leaking the pool. Call `POOL_ABORT` first.
-- **Double free.** Do not call `delete_release_pool(RELEASE_POOL)` yourself and
-  then let `POOL_END` delete it again. (`POOL_ABORT` is safe because it nulls
-  the handle.)
-- **Use after drain.** Pointers handed out by a pool are invalid once the pool
-  is reset, aborted, or deleted.
-- **Sharing across threads.** Not thread-safe; one pool per thread.
-- **Assuming over-alignment.** `palloc` gives only `sizeof(void *)` alignment;
-  use `PALIGNED` for anything stricter.
-- **`free()`ing pool memory yourself.** The pool owns it; freeing it directly
-  corrupts the pool.
+The pool is a singly-linked stack. The handle itself is the sentinel head
+node, and allocations prepend new nodes. Each node stores its data inline via a
+flexible array member, so each allocation is one `malloc` of
+`header + size` bytes. `delete_release_pool` frees the list; `reset_release_pool`
+frees all allocations but keeps the sentinel usable.
 
-## 9. Design notes
+Allocation is O(1); reset/delete is O(number of allocations).
 
-The pool is a singly-linked stack. The pool handle is itself the sentinel
-(head) node, and `palloc` prepends new nodes. Each node stores its user data
-inline via a flexible array member, so an allocation is a single `malloc` of
-exactly `header + size` bytes. `delete_release_pool` walks the list freeing the
-sentinel first, so no separate head bookkeeping is needed. `reset_release_pool`
-frees everything but the sentinel, so the pool can be reused without
-reallocating it.
-
-Complexity: allocation is O(1); reset/drain is O(number of allocations).
-
-This exact-fit design is the right trade-off for the large-or-few allocation
-case. A high-frequency small-allocation workload would want a chunked bump
-allocator instead (fewer `malloc`s, better locality) — that is out of scope for
-this library.
-
-## 10. Debugging
-
-There is no built-in debug mode; use the toolchain, which is far more precise:
+There is no built-in debug mode; use sanitizers and Valgrind:
 
 ```sh
-# AddressSanitizer + UndefinedBehaviorSanitizer
-cc -std=c11 -O1 -g -fsanitize=address,undefined releasepool.c your_app.c -o app
-
-# Leak/UB sweep
+cc -std=c11 -Iinclude -O1 -g -fsanitize=address,undefined releasepool.c your_app.c -o app
 valgrind --leak-check=full ./app
 ```
 
-Because each allocation is its own `malloc`, sanitizers see each block
-independently and catch overruns, use-after-free, and double-frees with exact
-locations.
+## Using it as a library
 
-## 11. When to use it
-
-Good fits — many allocations, one short shared lifetime, freed together:
-
-- per-request / per-message handling (protocol servers, MQTT/CoAP, HTTP);
-- per-frame / per-tick scratch in games and graphics;
-- parsers and codecs (build a temporary tree, consume it, drop it);
-- multi-step functions with several failure paths (the `goto` pattern);
-- embedded per-message work on the FreeRTOS-with-heap tier.
-
-Poor fits:
-
-- long-lived, individually-freed objects;
-- anything a framework already reference-counts (GObject, Godot `RefCounted`);
-- workloads dominated by *many tiny* allocations, where a bump allocator wins.
-
-## 12. Using it as a library
-
-releasepool is small enough to **vendor** — copy `releasepool.c` and
-`releasepool.h` into your tree and add the `.c` to your build. That is often the
-simplest option.
-
-You can also **build and install it as a library** and link against it.
+Vendor it by copying `releasepool.c` and `include/releasepool.h` (plus
+`include/autoreleasepool.h` if you use `AUTO_POOL_*`) into your tree.
 
 ### Build and install (CMake)
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
 cmake --build build
+ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
 Pass `-DBUILD_SHARED_LIBS=ON` for a shared library. The install places the
-library, `releasepool.h`, a CMake package, and a pkg-config file under the
-prefix.
+library, both headers, a CMake package, and a pkg-config file under the prefix.
 
 ### Link with CMake
 
@@ -450,7 +362,7 @@ target_link_libraries(myapp PRIVATE releasepool::releasepool)
 ### Link with pkg-config
 
 ```sh
-cc $(pkg-config --cflags --libs releasepool) app.c -o app
+cc app.c $(pkg-config --cflags --libs releasepool) -o app
 ```
 
 ### Link by hand
@@ -459,9 +371,9 @@ cc $(pkg-config --cflags --libs releasepool) app.c -o app
 cc -I/usr/local/include app.c -L/usr/local/lib -lreleasepool -o app
 ```
 
-For a non-standard prefix, point each tool at it:
-`-DCMAKE_PREFIX_PATH=/opt/releasepool` for `find_package`, or
-`PKG_CONFIG_PATH=/opt/releasepool/lib/pkgconfig` for pkg-config.
+For a non-standard prefix, use `-DCMAKE_PREFIX_PATH=/opt/releasepool` for
+`find_package`, or `PKG_CONFIG_PATH=/opt/releasepool/lib/pkgconfig` for
+pkg-config.
 
 ## License
 

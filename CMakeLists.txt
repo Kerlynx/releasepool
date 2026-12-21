@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.23)
 
 project(releasepool
   VERSION 0.2.0
@@ -7,14 +7,23 @@ project(releasepool
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+include(CTest)
 
 # Static by default; pass -DBUILD_SHARED_LIBS=ON for a shared library.
-add_library(releasepool releasepool.c)
+add_library(releasepool)
 add_library(releasepool::releasepool ALIAS releasepool)
 
-target_include_directories(releasepool PUBLIC
-  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
-  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_sources(releasepool
+  PRIVATE
+    releasepool.c
+  PUBLIC
+    FILE_SET HEADERS
+    BASE_DIRS
+      include
+    FILES
+      include/releasepool.h
+      include/autoreleasepool.h
+)
 
 set_target_properties(releasepool PROPERTIES
   C_STANDARD 11
@@ -22,19 +31,19 @@ set_target_properties(releasepool PROPERTIES
   C_EXTENSIONS OFF)
 
 # Smoke test.
-option(RELEASEPOOL_BUILD_TESTS "Build the test program" ON)
-if(RELEASEPOOL_BUILD_TESTS)
+if(BUILD_TESTING)
   add_executable(releasepool_test test.c)
   target_link_libraries(releasepool_test PRIVATE releasepool)
+  add_test(NAME releasepool_test COMMAND releasepool_test)
 endif()
 
 # Install the library and header.
 install(TARGETS releasepool
   EXPORT releasepoolTargets
+  FILE_SET HEADERS DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES releasepool.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 # CMake package so consumers can use find_package(releasepool CONFIG).
 install(EXPORT releasepoolTargets

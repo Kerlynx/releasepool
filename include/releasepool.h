@@ -45,9 +45,10 @@
  *   - Single-threaded.  Use one pool per thread; never share a pool across
  *     threads.
  *   - Allocation failures return NULL; check every result.
- *   - palloc()/PALLOC returns memory aligned for any type up to 8 bytes.
- *     Use aligned_palloc()/PALIGNED for over-aligned types (long double,
- *     SIMD vectors).  `alignment` must be a non-zero power of two.
+ *   - palloc()/PALLOC returns memory aligned to sizeof(void *).  pcalloc()
+ *     returns zero-initialized memory.  Use aligned_palloc()/PALIGNED for
+ *     over-aligned types (long double, SIMD vectors).  `alignment` must be a
+ *     non-zero power of two.
  *   - All memory is owned by the pool.  It is freed by delete_release_pool(),
  *     reset_release_pool(), POOL_END or POOL_ABORT and must not be freed or
  *     used afterwards.
@@ -83,6 +84,9 @@ palloc(ReleasePool pool, size_t size);
 
 void *
 aligned_palloc(ReleasePool pool, size_t size, size_t alignment);
+
+void *
+pcalloc(ReleasePool pool, size_t num, size_t size);
 
 void
 reset_release_pool(ReleasePool pool);

@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 /*
  * A pool is a singly-linked stack of nodes.  The pool handle is itself the
@@ -89,6 +90,30 @@ aligned_palloc(ReleasePool pool, size_t size, size_t alignment)
   mask = (uintptr_t)alignment - 1;
   user = (char *)(((uintptr_t)node->memory + mask) & ~mask);
   return (void *)user;
+}
+
+void *
+pcalloc(ReleasePool pool, size_t num, size_t size)
+{
+  size_t total;
+
+  if (pool == NULL)
+    return NULL;
+  if (num != 0 && size > ((size_t)-1 - sizeof(struct MemoryNode)) / num)
+    return NULL;
+
+  total = num * size;
+
+  struct MemoryNode *
+  node = (struct MemoryNode *)malloc(sizeof(struct MemoryNode) + total);
+  if (node == NULL)
+    return NULL;
+
+  node->nxt = pool->nxt;
+  pool->nxt = node;
+
+  memset(node->memory, 0, total);
+  return (void *)node->memory;
 }
 
 void

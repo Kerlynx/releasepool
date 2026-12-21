@@ -1,20 +1,21 @@
 # releasepool
 
-A small, single-threaded memory pool for C (linkable from C++).
+A lightweight, single-threaded memory pool for C (linkable from C++).
 
 Group allocations into a region and free them all at once — with Objective-C
-`@autoreleasepool`-style scoped syntax, or explicit handles. One header, one
-source file, one job.
+`@autoreleasepool`-style scoped syntax, or explicit handles.
 
 ## Features
 
-- **Two APIs**: scoped macros (`POOL_BEGIN` / `POOL_END`) or explicit
+- **Scoped and handle APIs**: `POOL_BEGIN` / `POOL_END`, automatic
+  `AUTO_POOL_BEGIN` / `AUTO_POOL_END` (in `autoreleasepool.h`), or explicit
   `ReleasePool` handles.
+- **Allocation variants**: `palloc`, zero-initializing `pcalloc`, and
+  over-aligned `aligned_palloc`.
 - **One `malloc` per allocation**; user data lives inline via a flexible array
   member, so teardown frees each node once. Exact size, no chunk waste.
 - **Reusable regions**: `POOL_RESET` / `reset_release_pool` drain without
   destroying the pool.
-- **Opt-in alignment** for over-aligned types (`long double`, SIMD, DMA).
 - **Overflow-safe** size checks and **`NULL`-on-OOM** throughout.
 - **`extern "C"`** guards for C++.
 
@@ -44,33 +45,39 @@ If you leave the `POOL_BEGIN` block early (`return`, `goto`, `break`), you
 pool (after it the pool is not usable; just leave the scope). To reuse a pool
 instead of destroying it, use `POOL_RESET`.
 
+For automatic cleanup on every scope exit, include `autoreleasepool.h` and use
+`AUTO_POOL_BEGIN` / `AUTO_POOL_END` instead (GCC/Clang `cleanup` attribute or
+MSVC SEH).
+
 The macros are sugar over a small handle API (`new_release_pool`, `palloc`,
-`aligned_palloc`, `reset_release_pool`, `delete_release_pool`) for when a pool
-must outlive a scope — or when you need several pools with independent lifetimes,
-or want to allocate into a pool from another function.
+`pcalloc`, `aligned_palloc`, `reset_release_pool`, `delete_release_pool`) for
+when a pool must outlive a scope — or when you need several pools with
+independent lifetimes, or want to allocate into a pool from another function.
 
 ## Building
 
-Vendor it (drop `releasepool.c` + `releasepool.h` into your tree) or build it as
-a library:
+Vendor it (copy `releasepool.c` and `include/releasepool.h`, plus
+`include/autoreleasepool.h` if needed) or build it as a library:
 
 ```sh
 # quick build of the test
-cc -std=c11 -O2 releasepool.c test.c -o test && ./test
+cc -std=c11 -Iinclude -O2 releasepool.c test.c -o test && ./test
 
 # as an installable library
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
 cmake --build build
+ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
-After installing, link with `pkg-config --libs releasepool`,
-`find_package(releasepool)` in CMake, or plain `-lreleasepool`. See
-[Using it as a library](docs/manual.md#12-using-it-as-a-library).
+After installing, link with `pkg-config --cflags --libs releasepool`,
+`find_package(releasepool)` in CMake, or plain `-I/usr/local/include
+-L/usr/local/lib -lreleasepool`. See
+[Using it as a library](docs/manual.md#using-it-as-a-library).
 
 ## Documentation
 
-- [Manual](docs/manual.md) — concepts, full API, patterns, pitfalls.
+- [Manual](docs/manual.md) — concepts, API reference, patterns, pitfalls.
 
 ## License
 
