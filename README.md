@@ -7,9 +7,12 @@ Group allocations into a region and free them all at once — with Objective-C
 
 ## Features
 
-- **Scoped and handle APIs**: `POOL_BEGIN` / `POOL_END`, automatic
-  `AUTO_POOL_BEGIN` / `AUTO_POOL_END` (in `autoreleasepool.h`), or explicit
-  `ReleasePool` handles.
+- **Automatic scope cleanup (recommended)**: `AUTO_POOL_BEGIN` /
+  `AUTO_POOL_END` in `autoreleasepool.h`.
+- **Manual scoped macros**: `POOL_BEGIN` / `POOL_END` for compilers without
+  automatic cleanup support.
+- **Handle API**: explicit `ReleasePool` handles for multiple or long-lived
+  pools.
 - **Allocation variants**: `palloc`, zero-initializing `pcalloc`, and
   over-aligned `aligned_palloc`.
 - **One `malloc` per allocation**; user data lives inline via a flexible array
@@ -22,32 +25,29 @@ Group allocations into a region and free them all at once — with Objective-C
 ## Quick start
 
 ```c
-#include "releasepool.h"
+#include "autoreleasepool.h"
 
 void handle_request(int fail)
 {
-    POOL_BEGIN
+    AUTO_POOL_BEGIN
         char *body = PALLOC(256);
         int  *ids  = PALLOC(sizeof *ids * 16);
 
-        if (fail || body == NULL || ids == NULL) {
-            POOL_ABORT;          /* drain now: leaving early skips POOL_END */
-            return;
-        }
+        if (fail || body == NULL || ids == NULL)
+            return;              /* pool is freed automatically */
 
         /* ... use the buffers ... */
-    POOL_END                     /* free everything */
+    AUTO_POOL_END                /* free everything */
 }
 ```
 
-If you leave the `POOL_BEGIN` block early (`return`, `goto`, `break`), you
-**must** call `POOL_ABORT` first — otherwise the pool leaks. It destroys the
-pool (after it the pool is not usable; just leave the scope). To reuse a pool
-instead of destroying it, use `POOL_RESET`.
+`AUTO_POOL_BEGIN` / `AUTO_POOL_END` use GCC/Clang `cleanup` attributes or MSVC
+SEH, so the pool is freed on every scope exit, including early returns. To reuse
+a pool, use `POOL_RESET`.
 
-For automatic cleanup on every scope exit, include `autoreleasepool.h` and use
-`AUTO_POOL_BEGIN` / `AUTO_POOL_END` instead (GCC/Clang `cleanup` attribute or
-MSVC SEH).
+For compilers without automatic cleanup support, include `releasepool.h` and
+use `POOL_BEGIN` / `POOL_END`. If you leave that block early (`return`, `goto`,
+`break`), call `POOL_ABORT` first — otherwise the pool leaks.
 
 The macros are sugar over a small handle API (`new_release_pool`, `palloc`,
 `pcalloc`, `aligned_palloc`, `reset_release_pool`, `delete_release_pool`) for

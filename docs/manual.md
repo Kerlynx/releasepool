@@ -7,8 +7,8 @@ Reference manual for `releasepool`. For a quick introduction, see the
 
 1. [Introduction](#introduction)
 2. [Concepts](#concepts)
-3. [Macro API](#macro-api)
-4. [Automatic cleanup](#automatic-cleanup)
+3. [Automatic cleanup](#automatic-cleanup)
+4. [Manual macro API](#manual-macro-api)
 5. [Handle API](#handle-api)
 6. [API reference](#api-reference)
 7. [Semantics and contract](#semantics-and-contract)
@@ -26,7 +26,7 @@ It exists because C has no destructors or `defer`. When a function allocates
 several temporary buffers and has several failure paths, freeing each one on
 each path is error-prone. A pool collapses that into one teardown per region.
 
-The core header is `releasepool.h`. The optional `autoreleasepool.h` adds
+The core header is `releasepool.h`. The recommended `autoreleasepool.h` adds
 automatic scope-exit cleanup macros for GCC/Clang and MSVC.
 
 ## Concepts
@@ -48,10 +48,44 @@ Pools can nest. The scoped macros use the **innermost** pool in scope; each
 nested `POOL_BEGIN` opens a new one, and its `POOL_END` frees only that pool's
 memory.
 
-## Macro API
+## Automatic cleanup
 
-Include `releasepool.h`, open a pool, allocate, and let the closing macro free
-everything:
+Include `autoreleasepool.h` to have the pool freed automatically when the block
+exits, including early `return` / `goto` / `break`:
+
+```c
+#include "autoreleasepool.h"
+
+void handle_request(int fail)
+{
+    AUTO_POOL_BEGIN
+        char   *body = PALLOC(256);
+        int    *ids  = PALLOC(sizeof *ids * 16);
+        double *v    = PALIGNED(sizeof *v * 4, _Alignof(double));
+
+        if (fail || body == NULL || ids == NULL)
+            return;            /* pool is cleaned up automatically */
+
+        /* ... use the buffers ... */
+    AUTO_POOL_END
+}
+```
+
+- GCC/Clang use `__attribute__((cleanup(...)))`; MSVC uses
+  `__try` / `__finally`. Other compilers get a `#error`.
+- `PALLOC`, `PALIGNED`, `POOL_RESET`, and `POOL_ABORT` work inside
+  `AUTO_POOL_BEGIN` because the local pool variable has the same name.
+- Do **not** use `POOL_END` inside an `AUTO_POOL_BEGIN` block: both would delete
+  the pool, causing a double free. Use `AUTO_POOL_END`.
+- `POOL_ABORT` is safe: it nulls the handle, so the automatic cleanup sees
+  `NULL` and does nothing.
+- On MSVC, SEH `__finally` has C++ exception-unwinding caveats; prefer the
+  handle API or avoid throwing through an `AUTO_POOL_BEGIN` block.
+
+## Manual macro API
+
+For compilers without automatic cleanup support, include `releasepool.h` and
+use the manual macros. You must clean up explicitly before early exits:
 
 ```c
 #include "releasepool.h"
@@ -61,7 +95,6 @@ void handle_request(int fail)
     POOL_BEGIN
         char   *body = PALLOC(256);
         int    *ids  = PALLOC(sizeof *ids * 16);
-        double *v    = PALIGNED(sizeof *v * 4, _Alignof(double));
 
         if (fail || body == NULL || ids == NULL) {
             POOL_ABORT;          /* free everything, then leave the scope */
@@ -123,36 +156,6 @@ POOL_BEGIN
 POOL_END
 ```
 
-## Automatic cleanup
-
-Include `autoreleasepool.h` to have the pool freed automatically when the block
-exits, including early `return` / `goto` / `break`:
-
-```c
-#include "autoreleasepool.h"
-
-void handle_request(int fail)
-{
-    AUTO_POOL_BEGIN
-        char *body = PALLOC(256);
-        if (fail || body == NULL)
-            return;            /* pool is cleaned up automatically */
-        /* ... */
-    AUTO_POOL_END
-}
-```
-
-- GCC/Clang use `__attribute__((cleanup(...)))`; MSVC uses
-  `__try` / `__finally`. Other compilers get a `#error`.
-- `PALLOC`, `PALIGNED`, `POOL_RESET`, and `POOL_ABORT` work inside
-  `AUTO_POOL_BEGIN` because the local pool variable has the same name.
-- Do **not** use `POOL_END` inside an `AUTO_POOL_BEGIN` block: both would delete
-  the pool, causing a double free. Use `AUTO_POOL_END`.
-- `POOL_ABORT` is safe: it nulls the handle, so the automatic cleanup sees
-  `NULL` and does nothing.
-- On MSVC, SEH `__finally` has C++ exception-unwinding caveats; prefer the
-  handle API or avoid throwing through an `AUTO_POOL_BEGIN` block.
-
 ## Handle API
 
 Handles let you keep several pools with independent lifetimes in one scope, or
@@ -186,9 +189,9 @@ Allocate into another function's pool and let the owner decide when to free it.
 
 ### Header summary
 
+- `autoreleasepool.h` — `AUTO_POOL_BEGIN` / `AUTO_POOL_END` (recommended).
 - `releasepool.h` — types, functions, and `POOL_*` / `PALLOC` / `PALIGNED`
   macros.
-- `autoreleasepool.h` — `AUTO_POOL_BEGIN` / `AUTO_POOL_END`.
 
 ### Types
 
@@ -199,14 +202,14 @@ only hold and pass it; never dereference it.
 
 | Macro | Expands to |
 | --- | --- |
+| `AUTO_POOL_BEGIN` | block with automatic cleanup (`autoreleasepool.h`) |
+| `AUTO_POOL_END` | closes the auto pool block (`autoreleasepool.h`) |
 | `POOL_BEGIN` | `{ ReleasePool RELEASE_POOL = new_release_pool();` |
 | `POOL_END` | `delete_release_pool(RELEASE_POOL); }` |
 | `POOL_ABORT` | `do { delete_release_pool(RELEASE_POOL); RELEASE_POOL = NULL; } while (0)` |
 | `POOL_RESET` | `reset_release_pool(RELEASE_POOL)` |
 | `PALLOC(n)` | `palloc(RELEASE_POOL, n)` |
 | `PALIGNED(n, a)` | `aligned_palloc(RELEASE_POOL, n, a)` |
-| `AUTO_POOL_BEGIN` | block with automatic cleanup (`autoreleasepool.h`) |
-| `AUTO_POOL_END` | closes the auto pool block (`autoreleasepool.h`) |
 
 ### Functions
 
