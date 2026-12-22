@@ -75,8 +75,11 @@ void handle_request(int fail)
   `__try` / `__finally`. Other compilers get a `#error`.
 - `PALLOC`, `PALIGNED`, `POOL_RESET`, and `POOL_ABORT` work inside
   `AUTO_POOL_BEGIN` because the local pool variable has the same name.
-- Do **not** use `POOL_END` inside an `AUTO_POOL_BEGIN` block: both would delete
-  the pool, causing a double free. Use `AUTO_POOL_END`.
+- Do **not** use `POOL_END` to close an `AUTO_POOL_BEGIN` block: it would delete
+  the pool without closing the scope, then automatic cleanup would delete it
+  again. Use `AUTO_POOL_END`. A nested, matched `POOL_BEGIN` / `POOL_END` pair
+  inside `AUTO_POOL_BEGIN` is fine — the inner block shadows `RELEASE_POOL` and
+  cleans up only the inner pool.
 - `POOL_ABORT` is safe: it nulls the handle, so the automatic cleanup sees
   `NULL` and does nothing.
 - On MSVC, SEH `__finally` has C++ exception-unwinding caveats; prefer the
@@ -307,7 +310,8 @@ and then letting `POOL_END` / `AUTO_POOL_END` run causes a double free.
 ### Pitfalls
 
 - Leaving `POOL_BEGIN` early without `POOL_ABORT` leaks the pool.
-- Using `POOL_END` inside `AUTO_POOL_BEGIN` double-frees the pool.
+- Using `POOL_END` to close `AUTO_POOL_BEGIN` (instead of `AUTO_POOL_END`)
+  double-frees the pool; a matched nested `POOL_BEGIN` / `POOL_END` is fine.
 - Using pointers after reset/drain/delete is invalid.
 - Freeing pooled memory with `free()` corrupts the pool.
 - Assuming over-alignment from `palloc` — use `PALIGNED`.
